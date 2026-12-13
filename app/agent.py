@@ -12,6 +12,7 @@ import json
 import uuid
 import re
 import asyncio
+import sqlite3
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, Field
 from google.adk.agents import Agent
@@ -43,22 +44,46 @@ def log_otel_span(trace_id: str, span_name: str, status: str, attributes: Dict[s
     }))
 
 # ==========================================
-# 2. PERSISTENT DB & BACKGROUND MEMORY (Category 2)
+# 2. SQLITE PERSISTENT DB & BACKGROUND MEMORY (Category 2)
 # ==========================================
-class MockDatabase:
-    """Mock Persistent DB for session state persistence."""
+class SQLiteDatabase:
+    """True SQLite database file for persistent session storage."""
     def __init__(self):
-        self.store = {}
+        self.db_path = "session_store.db"
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS sessions (
+                session_id TEXT PRIMARY KEY,
+                state TEXT
+            )
+        """)
+        conn.commit()
+        conn.close()
     
     async def save_session_state(self, session_id: str, state: Dict[str, Any]):
-        await asyncio.sleep(0.01) # Simulate async db write
-        self.store[session_id] = state
+        await asyncio.sleep(0.01) # Keep it non-blocking
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute(
+            "INSERT OR REPLACE INTO sessions (session_id, state) VALUES (?, ?)",
+            (session_id, json.dumps(state))
+        )
+        conn.commit()
+        conn.close()
         
     async def get_session_state(self, session_id: str) -> Optional[Dict[str, Any]]:
-        await asyncio.sleep(0.01) # Simulate async db read
-        return self.store.get(session_id)
+        await asyncio.sleep(0.01)
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        cursor.execute("SELECT state FROM sessions WHERE session_id = ?", (session_id,))
+        row = cursor.fetchone()
+        conn.close()
+        if row:
+            return json.loads(row[0])
+        return None
 
-db = MockDatabase()
+db = SQLiteDatabase()
 
 async def async_background_memory_compaction(session_id: str, history: List[Dict[str, str]]):
     """Asynchronous background task to compact history and optimize context window."""
@@ -66,7 +91,7 @@ async def async_background_memory_compaction(session_id: str, history: List[Dict
     if len(history) > 4:
         compacted = history[-4:]
         await db.save_session_state(session_id, {"history": compacted})
-        logger.info(f"[Background Task] Asynchronously compacted memory for session {session_id}")
+        logger.info(f"[Background Task] Asynchronously compacted memory in SQLite for session {session_id}")
 
 # ==========================================
 # 3. SCHEMAS & INTERFACES (Category 1)
@@ -82,31 +107,41 @@ class SupportResponse(BaseModel):
     requires_approval: bool = Field(default=False, description="Whether human-in-the-loop is needed")
 
 # ==========================================
-# 4. TOOLS & EXPLICIT DOCSTRINGS (Category 1)
+# 4. STRICT PYDANTIC TOOL SCHEMAS (Category 1)
 # ==========================================
-def calculate_shipping_rate(weight: float, destination: str) -> str:
+class ShippingArgs(BaseModel):
+    weight: float = Field(..., description="Package weight in kilograms (must be positive).")
+    destination: str = Field(..., description="Delivery destination country or region.")
+
+class ShippingRateOutput(BaseModel):
+    shipping_cost: float = Field(..., description="Calculated shipping cost in USD")
+    currency: str = Field(..., description="Currency unit")
+    delivery_days: int = Field(..., description="Estimated delivery days")
+    error: Optional[str] = Field(None, description="Error message if calculation failed")
+    recovery_action: Optional[str] = Field(None, description="Recovery action details")
+
+def calculate_shipping_rate(args: ShippingArgs) -> ShippingRateOutput:
     """
-    Calculates the enterprise shipping rate based on package weight and destination.
-    
-    Args:
-        weight (float): Package weight in kilograms (must be positive).
-        destination (str): Delivery destination country or region.
-        
-    Returns:
-        str: JSON string containing the rate or an error message.
+    Calculates the enterprise shipping rate using strict Pydantic schemas.
     """
     try:
-        if weight <= 0:
+        if args.weight <= 0:
             raise ValueError("Weight must be a positive number.")
         base_rate = 5.00
         rate_per_kg = 1.50
-        total = base_rate + (weight * rate_per_kg)
-        if destination.lower() in ["domestic", "us", "usa"]:
-            return json.dumps({"shipping_cost": total, "currency": "USD", "delivery_days": 3})
+        total = base_rate + (args.weight * rate_per_kg)
+        if args.destination.lower() in ["domestic", "us", "usa"]:
+            return ShippingRateOutput(shipping_cost=total, currency="USD", delivery_days=3)
         else:
-            return json.dumps({"shipping_cost": total + 10.0, "currency": "USD", "delivery_days": 7})
+            return ShippingRateOutput(shipping_cost=total + 10.0, currency="USD", delivery_days=7)
     except Exception as e:
-        return json.dumps({"error": f"Failed to calculate shipping rate: {str(e)}", "recovery_action": "Verify arguments and retry."})
+        return ShippingRateOutput(
+            shipping_cost=0.0,
+            currency="USD",
+            delivery_days=0,
+            error=str(e),
+            recovery_action="Please verify that weight is positive and retry."
+        )
 
 # ==========================================
 # 5. ORCHESTRATION, CONSTITUTION & HITL (Category 3)
@@ -153,7 +188,7 @@ async def handle_customer_query(request: SupportRequest) -> SupportResponse:
     # Capture pre-execution intent (Category 4)
     log_otel_span(trace_id, "Pre-Execution Assessment", "Started", {"raw_query_length": len(request.query)})
     
-    # Retrieve persistent state from DB (Category 2)
+    # Retrieve persistent state from true SQLite database (Category 2)
     saved_state = await db.get_session_state(request.session_id)
     active_history = saved_state.get("history", request.history) if saved_state else request.history
 
@@ -176,9 +211,7 @@ async def handle_customer_query(request: SupportRequest) -> SupportResponse:
     expert_response = await expert_agent.generate_async(f"History: {active_history}\nQuery: {safe_query}")
     final_text = expert_response.text
 
-    # -------------------------------------------------------------
     # Agentic Self-Evaluation / Policy Guardrail Step (Category 3)
-    # -------------------------------------------------------------
     guard_resp = await guardrail_agent.generate_async(f"Proposed Response: {final_text}")
     if "FAIL" in guard_resp.text.upper():
         final_text = "I am sorry, but my generated response failed our internal policy checks."
