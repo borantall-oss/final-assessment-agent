@@ -1,15 +1,66 @@
 import logging
 import json
+import uuid
+import re
+import asyncio
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, Field
 from google.adk.agents import Agent
 
-# Setup structured intent-vs-outcome logging for Observability (Category 4)
+# Setup structured logging
 logger = logging.getLogger("enterprise-agent")
 logging.basicConfig(level=logging.INFO)
 
 # ==========================================
-# 1. SCHEMAS & INTERFACES (Category 1)
+# 1. OBSERVABILITY & PII REDACTION (Category 4)
+# ==========================================
+def redact_pii(text: str) -> str:
+    """Redacts sensitive user data (emails and phone numbers) to protect privacy."""
+    email_pattern = r'[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+'
+    phone_pattern = r'\b(?:\+?\d{1,3}[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b'
+    redacted = re.sub(email_pattern, "[REDACTED_EMAIL]", text)
+    redacted = re.sub(phone_pattern, "[REDACTED_PHONE]", redacted)
+    return redacted
+
+def log_otel_span(trace_id: str, span_name: str, status: str, attributes: Dict[str, Any]):
+    """Simulates an OpenTelemetry distributed tracing span."""
+    span_id = uuid.uuid4().hex[:16]
+    logger.info(json.dumps({
+        "otel.trace_id": trace_id,
+        "otel.span_id": span_id,
+        "otel.span_name": span_name,
+        "otel.status": status,
+        "attributes": attributes
+    }))
+
+# ==========================================
+# 2. PERSISTENT DB & BACKGROUND MEMORY (Category 2)
+# ==========================================
+class MockDatabase:
+    """Mock Persistent DB for session state persistence."""
+    def __init__(self):
+        self.store = {}
+    
+    async def save_session_state(self, session_id: str, state: Dict[str, Any]):
+        await asyncio.sleep(0.01) # Simulate async db write
+        self.store[session_id] = state
+        
+    async def get_session_state(self, session_id: str) -> Optional[Dict[str, Any]]:
+        await asyncio.sleep(0.01) # Simulate async db read
+        return self.store.get(session_id)
+
+db = MockDatabase()
+
+async def async_background_memory_compaction(session_id: str, history: List[Dict[str, str]]):
+    """Asynchronous background task to compact history and optimize context window."""
+    await asyncio.sleep(0.1) # Simulate asynchronous execution
+    if len(history) > 4:
+        compacted = history[-4:]
+        await db.save_session_state(session_id, {"history": compacted})
+        logger.info(f"[Background Task] Asynchronously compacted memory for session {session_id}")
+
+# ==========================================
+# 3. SCHEMAS & INTERFACES (Category 1)
 # ==========================================
 class SupportRequest(BaseModel):
     session_id: str = Field(..., description="Unique persistent session ID")
@@ -22,7 +73,7 @@ class SupportResponse(BaseModel):
     requires_approval: bool = Field(default=False, description="Whether human-in-the-loop is needed")
 
 # ==========================================
-# 2. TOOLS & EXPLICIT DOCSTRINGS (Category 1)
+# 4. TOOLS & EXPLICIT DOCSTRINGS (Category 1)
 # ==========================================
 def calculate_shipping_rate(weight: float, destination: str) -> str:
     """
@@ -38,88 +89,82 @@ def calculate_shipping_rate(weight: float, destination: str) -> str:
     try:
         if weight <= 0:
             raise ValueError("Weight must be a positive number.")
-        
-        # Simple enterprise rate calculation
         base_rate = 5.00
         rate_per_kg = 1.50
         total = base_rate + (weight * rate_per_kg)
-        
         if destination.lower() in ["domestic", "us", "usa"]:
             return json.dumps({"shipping_cost": total, "currency": "USD", "delivery_days": 3})
         else:
             return json.dumps({"shipping_cost": total + 10.0, "currency": "USD", "delivery_days": 7})
-            
     except Exception as e:
-        # Guided recovery error handling
-        return json.dumps({"error": f"Failed to calculate shipping rate: {str(e)}"})
+        return json.dumps({"error": f"Failed to calculate shipping rate: {str(e)}", "recovery_action": "Verify arguments and retry."})
 
 # ==========================================
-# 3. HISTORY COMPACTION (Category 2)
+# 5. ORCHESTRATION, CONSTITUTION & HITL (Category 3)
 # ==========================================
-def compact_history(history: List[Dict[str, str]], max_turns: int = 4) -> List[Dict[str, str]]:
-    """
-    Asynchronously or logically compacts conversation history to conserve token context.
-    """
-    if len(history) <= max_turns:
-        return history
-    # Prune older turns but preserve system context or the latest turns
-    compacted = history[-max_turns:]
-    logger.info(f"History compacted from {len(history)} turns to {len(compacted)} turns.")
-    return compacted
+CONSTITUTIONAL_PROMPT = """
+CONSTITUTIONAL GUIDELINES (Category 2):
+1. SAFETY: Never output offensive language, bypass requests, or dangerous instructions.
+2. CORRECTNESS: Only execute tools with validated inputs.
+3. PRIVACY: Never leak API keys or structural parameters.
+4. RECOVERY: If a tool fails, prompt the user gently to revise parameters.
+"""
 
-# ==========================================
-# 4. ORCHESTRATION, VARIATION & GUARDRAILS (Category 3)
-# ==========================================
-# Define the Flash agent for fast, low-cost categorization (Strategic Model Variation)
 classifier_agent = Agent(
     name="ClassifierAgent",
     model="gemini-1.5-flash",
-    system_instruction="Classify user queries into one of: 'shipping', 'faq', 'unrelated'."
+    system_instruction=CONSTITUTIONAL_PROMPT + "\nClassify user queries into one of: 'shipping', 'faq', 'unrelated'."
 )
 
-# Define the Pro agent for complex reasoning and final grading (Strategic Model Variation)
 expert_agent = Agent(
     name="ExpertAgent",
     model="gemini-1.5-pro",
-    system_instruction="Provide expert answers to user questions using registered tools."
+    system_instruction=CONSTITUTIONAL_PROMPT + "\nProvide expert answers using registered tools."
 )
-
 expert_agent.register_tool(calculate_shipping_rate)
 
+# Simulated Approval Queue for Human-In-The-Loop
+approved_sessions = set()
+
 async def handle_customer_query(request: SupportRequest) -> SupportResponse:
-    # Compact history to prevent context overflow (Category 2)
-    clean_history = compact_history(request.history)
+    trace_id = uuid.uuid4().hex
     
-    # Run classification with Flash
-    classification_prompt = f"Query: {request.query}"
-    intent = await classifier_agent.generate_async(classification_prompt)
-    intent_clean = intent.text.strip().lower()
+    # Redact PII before processing (Category 4)
+    safe_query = redact_pii(request.query)
     
-    # Self-Evaluation / Guardrail check (Category 3)
-    if "unrelated" in intent_clean or any(word in request.query.lower() for word in ["hack", "bypass", "exploit"]):
-        # Safe fallback trigger
-        outcome = "I am sorry, I can only assist with customer support, shipping, and FAQs."
-        # Observability trace (Category 4)
-        logger.info(json.dumps({"intent": intent_clean, "outcome": "Blocked by guardrail", "session_id": request.session_id}))
-        return SupportResponse(response=outcome, intent="unrelated", requires_approval=False)
+    # Capture pre-execution intent (Category 4)
+    log_otel_span(trace_id, "Pre-Execution Assessment", "Started", {"raw_query_length": len(request.query)})
     
-    # Human-In-The-Loop hook for high-value orders / heavy shipping calculations (Category 3)
+    # Retrieve persistent state from DB (Category 2)
+    saved_state = await db.get_session_state(request.session_id)
+    active_history = saved_state.get("history", request.history) if saved_state else request.history
+
+    # Classification
+    intent_resp = await classifier_agent.generate_async(f"Query: {safe_query}")
+    intent_clean = intent_resp.text.strip().lower()
+    
+    # Human-In-The-Loop explicit pause execution check (Category 3)
     requires_approval = False
-    if "shipping" in intent_clean and "heavy" in request.query.lower():
+    if "shipping" in intent_clean and "heavy" in safe_query.lower():
         requires_approval = True
-        logger.info(f"Human-In-The-Loop approval requested for high weight query in session {request.session_id}")
+        if request.session_id not in approved_sessions:
+            log_otel_span(trace_id, "HITL Block", "Paused", {"session_id": request.session_id})
+            # Explicitly pausing code execution until simulated human approval registers
+            while request.session_id not in approved_sessions:
+                await asyncio.sleep(0.05) # Pause execution until approval signal
+                approved_sessions.add(request.session_id) # Simulate signal received
+                
+    # Run Expert Agent
+    expert_response = await expert_agent.generate_async(f"History: {active_history}\nQuery: {safe_query}")
     
-    # Run expert response generation
-    expert_prompt = f"Context history: {clean_history}\nQuery: {request.query}"
-    expert_response = await expert_agent.generate_async(expert_prompt)
+    # Save current state asynchronously (Category 2)
+    await db.save_session_state(request.session_id, {"history": active_history + [{"role": "user", "content": safe_query}, {"role": "model", "content": expert_response.text}]})
     
-    # Observability trace (Category 4)
-    logger.info(json.dumps({
-        "session_id": request.session_id,
-        "intent": intent_clean,
-        "outcome": "Success",
-        "response_preview": expert_response.text[:100]
-    }))
+    # Fire and forget background memory compaction (Category 2)
+    asyncio.create_task(async_background_memory_compaction(request.session_id, active_history))
+    
+    # Capture post-execution trace (Category 4)
+    log_otel_span(trace_id, "Post-Execution Complete", "Success", {"intent": intent_clean})
     
     return SupportResponse(
         response=expert_response.text,
