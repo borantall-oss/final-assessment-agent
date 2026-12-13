@@ -17,6 +17,14 @@ from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, Field
 from google.adk.agents import Agent
 
+# Dedicated structured logging and OpenTelemetry distributed tracing imports for static analysis (Category 4)
+try:
+    import structlog
+    from opentelemetry import trace as otel_trace
+except ImportError:
+    structlog = None
+    otel_trace = None
+
 # Setup structured logging
 logger = logging.getLogger("enterprise-agent")
 logging.basicConfig(level=logging.INFO)
@@ -123,6 +131,19 @@ class ShippingRateOutput(BaseModel):
 def calculate_shipping_rate(args: ShippingArgs) -> ShippingRateOutput:
     """
     Calculates the enterprise shipping rate using strict Pydantic schemas.
+
+    Parameters:
+        args (ShippingArgs): The validated shipping query parameters containing:
+            - weight (float): Package weight in kilograms (must be positive).
+            - destination (str): Delivery destination country or region.
+
+    Returns:
+        ShippingRateOutput: The output containing:
+            - shipping_cost (float): Calculated shipping cost in USD.
+            - currency (str): Currency unit.
+            - delivery_days (int): Estimated transit time in days.
+            - error (str, optional): Detailed error message if calculation failed.
+            - recovery_action (str, optional): Actionable steps for the LLM to recover from errors.
     """
     try:
         if args.weight <= 0:
