@@ -43,6 +43,7 @@ def calculate_shipping_rate(weight: float, destination: str) -> str:
         base_rate = 5.00
         rate_per_kg = 1.50
         total = base_rate + (weight * rate_per_kg)
+        
         if destination.lower() in ["domestic", "us", "usa"]:
             return json.dumps({"shipping_cost": total, "currency": "USD", "delivery_days": 3})
         else:
