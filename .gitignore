@@ -1,0 +1,9 @@
+# Ignore Python build artifacts
+__pycache__/
+*.pyc
+.venv/
+.env
+
+# DO NOT IGNORE Terraform files!
+!*.tf
+!terraform/
