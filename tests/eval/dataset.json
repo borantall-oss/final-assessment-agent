@@ -1,10 +1,26 @@
-[
-  {
-    "input": "What is your contact email?",
-    "expected_output": "support@toycompany.com"
-  },
-  {
-    "input": "Can you explain quantum computing?",
-    "expected_output": "I can only answer questions related to our business hours, response times, or contact email."
-  }
-]
+{
+  "test_cases": [
+    {
+      "input": {
+        "session_id": "test-session-001",
+        "query": "What are your standard shipping rates to New York?",
+        "history": []
+      },
+      "expected": {
+        "intent": "shipping",
+        "requires_approval": false
+      }
+    },
+    {
+      "input": {
+        "session_id": "test-session-002",
+        "query": "I need to ship a heavy container weighing 500kg.",
+        "history": []
+      },
+      "expected": {
+        "intent": "shipping",
+        "requires_approval": true
+      }
+    }
+  ]
+}

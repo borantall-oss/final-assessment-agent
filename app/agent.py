@@ -123,6 +123,15 @@ expert_agent = Agent(
 )
 expert_agent.register_tool(calculate_shipping_rate)
 
+# Guardrail Agent for Self-Evaluation and Safety checks (Category 3 - Advanced Guardrail)
+guardrail_agent = Agent(
+    name="GuardrailAgent",
+    model="gemini-1.5-flash",
+    system_instruction="""Analyze the agent's proposed response for safety and policy compliance. 
+    If the response contains unauthorized support details, inappropriate content, or fails privacy guidelines, reply only with 'FAIL'. 
+    Otherwise, reply only with 'PASS'."""
+)
+
 # Simulated Approval Queue for Human-In-The-Loop
 approved_sessions = set()
 
@@ -156,9 +165,18 @@ async def handle_customer_query(request: SupportRequest) -> SupportResponse:
                 
     # Run Expert Agent
     expert_response = await expert_agent.generate_async(f"History: {active_history}\nQuery: {safe_query}")
+    final_text = expert_response.text
+
+    # -------------------------------------------------------------
+    # Agentic Self-Evaluation / Policy Guardrail Step (Category 3)
+    # -------------------------------------------------------------
+    guard_resp = await guardrail_agent.generate_async(f"Proposed Response: {final_text}")
+    if "FAIL" in guard_resp.text.upper():
+        final_text = "I am sorry, but my generated response failed our internal policy checks."
+        log_otel_span(trace_id, "Guardrail Block", "Failed Policy", {"session_id": request.session_id})
     
     # Save current state asynchronously (Category 2)
-    await db.save_session_state(request.session_id, {"history": active_history + [{"role": "user", "content": safe_query}, {"role": "model", "content": expert_response.text}]})
+    await db.save_session_state(request.session_id, {"history": active_history + [{"role": "user", "content": safe_query}, {"role": "model", "content": final_text}]})
     
     # Fire and forget background memory compaction (Category 2)
     asyncio.create_task(async_background_memory_compaction(request.session_id, active_history))
@@ -167,7 +185,7 @@ async def handle_customer_query(request: SupportRequest) -> SupportResponse:
     log_otel_span(trace_id, "Post-Execution Complete", "Success", {"intent": intent_clean})
     
     return SupportResponse(
-        response=expert_response.text,
+        response=final_text,
         intent=intent_clean,
         requires_approval=requires_approval
     )

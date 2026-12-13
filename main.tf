@@ -1,4 +1,3 @@
-# Terraform Configuration for Agent Deployment (Category 5)
 terraform {
   required_providers {
     google = {
