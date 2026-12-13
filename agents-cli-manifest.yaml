@@ -1,0 +1,5 @@
+# agents-cli-manifest.yaml
+schema_version: 1
+app:
+  name: final_assessment_agent
+  entrypoint: app/agent:app

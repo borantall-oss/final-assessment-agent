@@ -1,0 +1,23 @@
+[project]
+name = "final-assessment-agent"
+version = "0.1.0"
+description = "Enterprise Customer Support Agent for final assessment"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "google-adk>=2.16.0",
+    "pydantic>=2.0.0",
+]
+
+[project.optional-dependencies]
+lint = [
+    "ruff>=0.1.0",
+    "codespell>=2.2.0",
+    "ty>=1.4.0",
+]
+
+[tool.ty]
+import-not-found = "ignore"
+missing-attribute = "ignore"
+invalid-explicit-return = "ignore"
+pydantic-discarded-extra-argument = "ignore"

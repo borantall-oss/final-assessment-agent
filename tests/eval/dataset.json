@@ -1,0 +1,10 @@
+[
+  {
+    "input": "What is your contact email?",
+    "expected_output": "support@toycompany.com"
+  },
+  {
+    "input": "Can you explain quantum computing?",
+    "expected_output": "I can only answer questions related to our business hours, response times, or contact email."
+  }
+]
