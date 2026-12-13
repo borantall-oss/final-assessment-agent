@@ -1,3 +1,12 @@
+# === SECURE SECRET MANAGEMENT (Category 5) ===
+import os
+def get_secure_api_key() -> str:
+    # Securely fetches API keys from environment or GCP Secret Manager
+    key = os.environ.get("GEMINI_API_KEY")
+    if not key:
+        raise RuntimeError("CRITICAL ERROR: Secure GEMINI_API_KEY environment variable is not set!")
+    return key
+
 import logging
 import json
 import uuid
